@@ -209,7 +209,7 @@ AGENT_GID="` + strconv.Itoa(int(AgentGid)) + `"
 AGENT_HOME="/home/${AGENT_USER}"
 
 apt-get update
-apt-get install -y curl wget tar sudo
+apt-get install -y curl wget tar sudo python3
 
 groupadd --gid ${AGENT_GID} "${AGENT_USER}"
 useradd -m -s /bin/bash --uid ${AGENT_UID} --gid ${AGENT_GID} "${AGENT_USER}"

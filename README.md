@@ -59,6 +59,10 @@ pools:
   - name: myAgentPool
     agentCount: 8
     offlineGracePeriod: 5m # offline + unassigned + no Agent.Worker before automatic reap
+    # Optional: forward agent logs via non-blocking UDP syslog (RFC 5424) in addition
+    # to /home/agent/azp-agent.log. Use ":<port>" to target the instance's default IPv4
+    # gateway (e.g. the host bridge) or "<host>:<port>" for an explicit endpoint.
+    # syslogAddress: ":5514"
     azure:
       pat: myVerySecretPatHere
       url: https://dev.azure.com/<my-organization>

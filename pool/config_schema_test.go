@@ -15,3 +15,13 @@ func TestConfigSchema_OfflineGracePeriodAcceptsDocumentedDuration(t *testing.T) 
 	require.True(t, found)
 	require.Equal(t, "string", property.Type)
 }
+
+func TestConfigSchema_SyslogAddressIsOptionalString(t *testing.T) {
+	schema := new(jsonschema.Reflector).Reflect(&Config{})
+	definition := schema.Definitions["Config"]
+	require.NotNil(t, definition)
+	property, found := definition.Properties.Get("syslogAddress")
+	require.True(t, found)
+	require.Equal(t, "string", property.Type)
+	require.NotContains(t, definition.Required, "syslogAddress")
+}

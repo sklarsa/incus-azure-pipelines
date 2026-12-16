@@ -956,3 +956,62 @@ func TestWaitOp_ParentCancellation(t *testing.T) {
 	assert.Error(t, err)
 	assert.NotContains(t, err.Error(), "operation timed out")
 }
+
+func TestNewPool_InvalidSyslogAddress(t *testing.T) {
+	m := mocks.NewMockInstanceServer(t)
+	conf := testConfig()
+	conf.SyslogAddress = "not-a-valid-addr"
+
+	_, err := NewPool(m, conf)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid syslog address")
+}
+
+func TestPool_Create_PassesSyslogAddressEnvWithoutMutatingConfEnv(t *testing.T) {
+	m := mocks.NewMockInstanceServer(t)
+	conf := testConfig()
+	conf.Env = map[string]string{"FOO": "bar"}
+	conf.SyslogAddress = ":5514"
+
+	op := mocks.NewMockOperation(t)
+	op.On("WaitContext", mock.Anything).Return(nil)
+
+	m.On("CreateInstance", mock.Anything).Return(op, nil)
+	m.On("CreateInstanceFile", "azp-agent-0", "/home/agent/.token", mock.Anything).Return(nil)
+
+	execOp := mocks.NewMockOperation(t)
+	m.On("ExecInstance", "azp-agent-0", mock.MatchedBy(func(req api.InstanceExecPost) bool {
+		return req.Environment["FOO"] == "bar" &&
+			req.Environment["AGENT_LOG_SYSLOG_ADDR"] == ":5514"
+	}), mock.Anything).Return(execOp, nil)
+
+	p, err := NewPool(m, conf)
+	require.NoError(t, err)
+
+	err = p.CreateAgent(context.Background(), 0)
+	require.NoError(t, err)
+	assert.NotContains(t, conf.Env, "AGENT_LOG_SYSLOG_ADDR")
+	assert.NotContains(t, p.conf.Env, "AGENT_LOG_SYSLOG_ADDR")
+}
+
+func TestPool_Create_OmitsSyslogAddressEnvWhenUnset(t *testing.T) {
+	m := mocks.NewMockInstanceServer(t)
+	conf := testConfig()
+
+	op := mocks.NewMockOperation(t)
+	op.On("WaitContext", mock.Anything).Return(nil)
+
+	m.On("CreateInstance", mock.Anything).Return(op, nil)
+	m.On("CreateInstanceFile", "azp-agent-0", "/home/agent/.token", mock.Anything).Return(nil)
+
+	execOp := mocks.NewMockOperation(t)
+	m.On("ExecInstance", "azp-agent-0", mock.MatchedBy(func(req api.InstanceExecPost) bool {
+		return req.Environment == nil
+	}), mock.Anything).Return(execOp, nil)
+
+	p, err := NewPool(m, conf)
+	require.NoError(t, err)
+
+	err = p.CreateAgent(context.Background(), 0)
+	require.NoError(t, err)
+}

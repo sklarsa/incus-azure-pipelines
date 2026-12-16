@@ -401,3 +401,65 @@ pools:
 	assert.Equal(t, 5*time.Second, config.Daemon.ReconcileInterval)
 	assert.Equal(t, 30*time.Second, config.Daemon.ReaperInterval)
 }
+
+func TestParseConfig_SyslogAddressValid(t *testing.T) {
+	cases := []struct {
+		name string
+		addr string
+	}{
+		{name: "gateway port only", addr: ":5514"},
+		{name: "ipv4 host and port", addr: "10.42.0.1:5514"},
+		{name: "ipv6 host and port", addr: "[::1]:5514"},
+		{name: "hostname and port", addr: "syslog.internal:514"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			yaml := `
+pools:
+  - name: my-pool
+    agentCount: 1
+    syslogAddress: "` + tc.addr + `"
+    azure:
+      pat: "token"
+      url: "https://dev.azure.com/org"
+    incus:
+      image: "img"
+`
+			config, err := parseConfig([]byte(yaml))
+			require.NoError(t, err)
+			assert.Equal(t, tc.addr, config.Pools[0].SyslogAddress)
+		})
+	}
+}
+
+func TestParseConfig_SyslogAddressInvalid(t *testing.T) {
+	cases := []string{
+		"5514",
+		"10.0.0.1",
+		":0",
+		":65536",
+		":notaport",
+		"bad host:5514",
+		"10.0.0.1:5514 ",
+		"10.0.0.1:5514;rm -rf /",
+	}
+
+	for _, addr := range cases {
+		t.Run(addr, func(t *testing.T) {
+			yaml := `
+pools:
+  - name: my-pool
+    agentCount: 1
+    syslogAddress: "` + addr + `"
+    azure:
+      pat: "token"
+      url: "https://dev.azure.com/org"
+    incus:
+      image: "img"
+`
+			_, err := parseConfig([]byte(yaml))
+			assert.Error(t, err)
+		})
+	}
+}

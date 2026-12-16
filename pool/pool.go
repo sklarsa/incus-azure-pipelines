@@ -46,6 +46,10 @@ type Pool struct {
 }
 
 func NewPool(c incus.InstanceServer, conf Config) (*Pool, error) {
+	if err := ValidateSyslogAddress(conf.SyslogAddress); err != nil {
+		return nil, err
+	}
+
 	if conf.Incus.ProjectName != "" {
 		c = c.UseProject(conf.Incus.ProjectName)
 	}
@@ -209,8 +213,15 @@ func (p *Pool) CreateAgent(ctx context.Context, idx int) error {
 			WaitForWS:   true,
 		}
 
-		if len(p.conf.Env) > 0 {
-			execPost.Environment = p.conf.Env
+		execEnv := make(map[string]string, len(p.conf.Env)+1)
+		for k, v := range p.conf.Env {
+			execEnv[k] = v
+		}
+		if p.conf.SyslogAddress != "" {
+			execEnv["AGENT_LOG_SYSLOG_ADDR"] = p.conf.SyslogAddress
+		}
+		if len(execEnv) > 0 {
+			execPost.Environment = execEnv
 		}
 
 		_, err = p.c.ExecInstance(

@@ -39,6 +39,11 @@ func parseConfig(data []byte) (CLIConfig, error) {
 	}
 
 	v := validator.New(validator.WithRequiredStructEnabled())
+	if err := v.RegisterValidation("syslog_addr", func(fl validator.FieldLevel) bool {
+		return pool.ValidateSyslogAddress(fl.Field().String()) == nil
+	}); err != nil {
+		return config, fmt.Errorf("error registering validator: %w", err)
+	}
 
 	return config, v.Struct(config)
 

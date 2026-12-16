@@ -106,6 +106,10 @@
           "type": "object",
           "description": "Env is a map of environment variables to set when running the agent."
         },
+        "syslogAddress": {
+          "type": "string",
+          "description": "SyslogAddress is an optional UDP syslog target (\"host:port\", \"[ipv6]:port\", or \":port\")\nto forward agent logs to in addition to /home/agent/azp-agent.log. When the host is\nomitted (e.g. \":5514\"), each instance resolves its default IPv4 gateway at runtime.\nForwarding is non-blocking and best-effort so missing or restarting listeners never\nstall or fail agents."
+        },
         "name": {
           "type": "string",
           "description": "Name is the name of the Azure Devops pool to run agents for.\nThis is also used to name running containers."

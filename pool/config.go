@@ -1,6 +1,42 @@
 package pool
 
-import "time"
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var syslogHostRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$`)
+
+// ValidateSyslogAddress validates an optional UDP syslog target of the form
+// "host:port", "[ipv6]:port", or ":port" (empty host means the instance's
+// default IPv4 gateway). An empty string is valid and disables forwarding.
+func ValidateSyslogAddress(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	if strings.TrimSpace(addr) != addr {
+		return fmt.Errorf("syslog address %q must not contain leading or trailing whitespace", addr)
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid syslog address %q: %w", addr, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("invalid syslog port %q in %q (must be 1-65535)", portStr, addr)
+	}
+	if host != "" {
+		if _, err := netip.ParseAddr(host); err != nil && !syslogHostRe.MatchString(host) {
+			return fmt.Errorf("invalid syslog host %q in %q", host, addr)
+		}
+	}
+	return nil
+}
 
 type Config struct {
 	// AgentCount is the number of agents to run on this node
@@ -18,6 +54,12 @@ type Config struct {
 	Incus IncusConfig `json:"incus" validate:"required"`
 	// Env is a map of environment variables to set when running the agent.
 	Env map[string]string `json:"env,omitempty"`
+	// SyslogAddress is an optional UDP syslog target ("host:port", "[ipv6]:port", or ":port")
+	// to forward agent logs to in addition to /home/agent/azp-agent.log. When the host is
+	// omitted (e.g. ":5514"), each instance resolves its default IPv4 gateway at runtime.
+	// Forwarding is non-blocking and best-effort so missing or restarting listeners never
+	// stall or fail agents.
+	SyslogAddress string `json:"syslogAddress,omitempty" validate:"omitempty,syslog_addr"`
 	// Name is the name of the Azure Devops pool to run agents for.
 	// This is also used to name running containers.
 	Name string `json:"name" validate:"required,hostname"`

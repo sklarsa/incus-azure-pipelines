@@ -66,9 +66,8 @@ type Config struct {
 }
 
 type IncusConfig struct {
-	// MaxCores specifies the max number of cores that each agent can use. For container pools it sets
-	// limits.cpu.allowance as a percentage-based soft limit; for VM pools it sets limits.cpu as a hard
-	// vCPU count.
+	// MaxCores specifies the max number of CPU cores each agent can use (sets limits.cpu as a hard
+	// CPU count for both container and VM pools).
 	MaxCores int `json:"maxCores,omitempty" validate:"min=0"`
 	// MaxRamInGb specifies the max amount of RAM that each agent can use
 	MaxRamInGb int `json:"maxRamInGb,omitempty" validate:"min=0"`

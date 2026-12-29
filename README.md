@@ -71,7 +71,7 @@ pools:
       image: my-runner-image
       vm: true            # run agents as Incus VMs (real kernel; nested Docker/kind work)
       diskSizeInGb: 50    # VM root disk size (VM pools only)
-      maxCores: 8         # VM: vCPU count (limits.cpu); container: CPU allowance %
+      maxCores: 8         # hard CPU count (limits.cpu) for both container and VM pools
       maxRamInGb: 4
       tmpfsSizeInGb: 12   # ignored for VM pools
       # startupGracePeriod defaults to 5m for VM pools (1m for containers) when unset
@@ -95,7 +95,7 @@ incus-azure-pipelines provision --vm --base ubuntu/24.04 --target my-vm-runner-i
 
 VM pools also default to a longer reaper startup grace period (5 minutes instead of 1 minute for containers), so slow-booting VMs are not reaped before their agent has a chance to register.
 
-After startup, if `run_agent.sh` or an orphaned `Agent.Listener` is still present, the reaper compares the instance with its Azure DevOps agent record. It reaps only after the Azure agent has remained offline and unassigned for `offlineGracePeriod` (default: 5 minutes) and no local `Agent.Worker` process is running. Azure API failures reset the observation and fail closed, so a control-plane outage does not terminate jobs. An instance with no wrapper, listener, or worker process remains immediately eligible as stale after the startup grace period.
+After startup, if `run_agent.sh` or an orphaned `Agent.Listener` is still present — or if an `incus exec` health check times out on a starved instance — the reaper compares the instance with its Azure DevOps agent record. It reaps only after the Azure agent has remained offline and unassigned for `offlineGracePeriod` (default: 5 minutes) and no local `Agent.Worker` process is confirmed running. Azure API failures reset the observation and fail closed, so a control-plane outage does not terminate jobs. An instance with no wrapper, listener, or worker process remains immediately eligible as stale after the startup grace period, and ephemeral instances left in `Stopped` state past the startup grace period are deleted so the reconciler can replace them.
 
 ### Run the orchestrator
 

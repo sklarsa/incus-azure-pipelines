@@ -253,3 +253,118 @@ func TestPool_Reap_MissingRunAgentStillReapsWithoutAzure(t *testing.T) {
 	assert.Zero(t, azure.calls)
 	m.AssertCalled(t, "UpdateInstanceState", "azp-agent-0", mock.Anything, "")
 }
+
+func failingExec(t *testing.T, err error) *mocks.MockOperation {
+	t.Helper()
+	op := mocks.NewMockOperation(t)
+	op.On("WaitContext", mock.Anything).Return(err)
+	return op
+}
+
+func TestPool_Reap_HealthCheckTimeoutReapsOfflineUnassignedAfterGrace(t *testing.T) {
+	now := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	m := mocks.NewMockInstanceServer(t)
+	m.On("GetInstancesFull", api.InstanceTypeContainer).Return([]api.InstanceFull{oldRunningAgent("azp-agent-0", now)}, nil).Twice()
+	m.On("ExecInstance", "azp-agent-0", mock.MatchedBy(func(req api.InstanceExecPost) bool {
+		return req.Command[len(req.Command)-1] == "run_agent.sh"
+	}), mock.Anything).Return(failingExec(t, context.DeadlineExceeded), nil).Once()
+	m.On("ExecInstance", "azp-agent-0", mock.MatchedBy(func(req api.InstanceExecPost) bool {
+		return req.Command[len(req.Command)-1] == "run_agent.sh"
+	}), mock.Anything).Return(failingExec(t, context.DeadlineExceeded), nil).Once()
+	expectStop(m, t, "azp-agent-0")
+
+	azure := &fakeAzureAgentClient{agents: map[string]AzureAgentStatus{"runner-0": {}}}
+	p := newOfflineTestPool(t, m, &now, azure)
+
+	require.NoError(t, p.Reap(context.Background()))
+	assert.Equal(t, now, p.offlineSince[0])
+	m.AssertNotCalled(t, "UpdateInstanceState", mock.Anything, mock.Anything, mock.Anything)
+
+	now = now.Add(5 * time.Minute)
+	require.NoError(t, p.Reap(context.Background()))
+	m.AssertCalled(t, "UpdateInstanceState", "azp-agent-0", mock.Anything, "")
+	assert.NotContains(t, p.offlineSince, 0)
+}
+
+func TestPool_Reap_HealthCheckTimeoutSkipsOnlineOrAssignedAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status AzureAgentStatus
+	}{
+		{name: "online", status: AzureAgentStatus{Online: true}},
+		{name: "assigned", status: AzureAgentStatus{Assigned: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+			m := mocks.NewMockInstanceServer(t)
+			m.On("GetInstancesFull", api.InstanceTypeContainer).Return([]api.InstanceFull{oldRunningAgent("azp-agent-0", now)}, nil).Twice()
+			m.On("ExecInstance", "azp-agent-0", mock.Anything, mock.Anything).
+				Return(failingExec(t, context.DeadlineExceeded), nil).Once()
+			m.On("ExecInstance", "azp-agent-0", mock.Anything, mock.Anything).
+				Return(failingExec(t, context.DeadlineExceeded), nil).Once()
+
+			azure := &fakeAzureAgentClient{agents: map[string]AzureAgentStatus{"runner-0": {}}}
+			p := newOfflineTestPool(t, m, &now, azure)
+
+			require.NoError(t, p.Reap(context.Background()))
+			require.Contains(t, p.offlineSince, 0)
+
+			now = now.Add(6 * time.Minute)
+			azure.agents["runner-0"] = tc.status
+			require.NoError(t, p.Reap(context.Background()))
+			assert.NotContains(t, p.offlineSince, 0)
+			m.AssertNotCalled(t, "UpdateInstanceState", mock.Anything, mock.Anything, mock.Anything)
+		})
+	}
+}
+
+func TestPool_Reap_HealthCheckTimeoutFailsClosedOnAzureError(t *testing.T) {
+	now := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	m := mocks.NewMockInstanceServer(t)
+	m.On("GetInstancesFull", api.InstanceTypeContainer).Return([]api.InstanceFull{oldRunningAgent("azp-agent-0", now)}, nil)
+	m.On("ExecInstance", "azp-agent-0", mock.Anything, mock.Anything).
+		Return(failingExec(t, context.DeadlineExceeded), nil).Once()
+
+	azure := &fakeAzureAgentClient{err: errors.New("Azure unavailable")}
+	p := newOfflineTestPool(t, m, &now, azure)
+	p.offlineSince[0] = now.Add(-10 * time.Minute)
+
+	require.NoError(t, p.Reap(context.Background()))
+	assert.NotContains(t, p.offlineSince, 0)
+	m.AssertNotCalled(t, "UpdateInstanceState", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestPool_Reap_DeletesStoppedInstancePastGrace(t *testing.T) {
+	now := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	m := mocks.NewMockInstanceServer(t)
+	m.On("GetInstancesFull", api.InstanceTypeContainer).Return([]api.InstanceFull{
+		{
+			Instance: api.Instance{Name: "azp-agent-0", CreatedAt: now.Add(-10 * time.Minute)},
+			State:    &api.InstanceState{Status: "Stopped"},
+		},
+	}, nil)
+	delOp := mocks.NewMockOperation(t)
+	delOp.On("WaitContext", mock.Anything).Return(nil)
+	m.On("DeleteInstance", "azp-agent-0").Return(delOp, nil).Once()
+
+	p := newOfflineTestPool(t, m, &now, &fakeAzureAgentClient{err: errors.New("must not be called")})
+	require.NoError(t, p.Reap(context.Background()))
+	m.AssertCalled(t, "DeleteInstance", "azp-agent-0")
+	m.AssertNotCalled(t, "ExecInstance", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestPool_Reap_SkipsYoungStoppedInstance(t *testing.T) {
+	now := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	m := mocks.NewMockInstanceServer(t)
+	m.On("GetInstancesFull", api.InstanceTypeContainer).Return([]api.InstanceFull{
+		{
+			Instance: api.Instance{Name: "azp-agent-0", CreatedAt: now.Add(-10 * time.Second)},
+			State:    &api.InstanceState{Status: "Stopped"},
+		},
+	}, nil)
+
+	p := newOfflineTestPool(t, m, &now, &fakeAzureAgentClient{err: errors.New("must not be called")})
+	require.NoError(t, p.Reap(context.Background()))
+	m.AssertNotCalled(t, "DeleteInstance", mock.Anything)
+	m.AssertNotCalled(t, "UpdateInstanceState", mock.Anything, mock.Anything, mock.Anything)
+}

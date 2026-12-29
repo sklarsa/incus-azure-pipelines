@@ -165,10 +165,12 @@ func TestPool_Create(t *testing.T) {
 
 	m.On("CreateInstance", mock.MatchedBy(func(req api.InstancesPost) bool {
 		tmpfs, hasTmpfs := req.Devices["tmpfs"]
+		_, hasAllowance := req.Config["limits.cpu.allowance"]
 		return req.Name == "azp-agent-0" &&
 			req.Start == true &&
 			req.InstancePut.Ephemeral == true &&
-			req.Config["limits.cpu.allowance"] == "400%" &&
+			req.Config["limits.cpu"] == "4" &&
+			!hasAllowance &&
 			req.Config["limits.memory"] == "8GiB" &&
 			req.Config["raw.lxc"] == "lxc.cgroup2.memory.oom.group = 1" &&
 			hasTmpfs &&
@@ -212,10 +214,11 @@ func TestPool_Create_NoLimitsWhenZero(t *testing.T) {
 	op.On("WaitContext", mock.Anything).Return(nil)
 
 	m.On("CreateInstance", mock.MatchedBy(func(req api.InstancesPost) bool {
-		_, hasCpu := req.Config["limits.cpu.allowance"]
+		_, hasCpu := req.Config["limits.cpu"]
+		_, hasAllowance := req.Config["limits.cpu.allowance"]
 		_, hasMem := req.Config["limits.memory"]
 		_, hasTmpfs := req.Devices["tmpfs"]
-		return !hasCpu && !hasMem && !hasTmpfs
+		return !hasCpu && !hasAllowance && !hasMem && !hasTmpfs
 	})).Return(op, nil)
 
 	m.On("CreateInstanceFile", mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -407,7 +410,7 @@ func TestPool_Reap_SkipsNonRunning(t *testing.T) {
 	m.On("GetInstancesFull", api.InstanceTypeContainer).Return([]api.InstanceFull{
 		{
 			Instance: api.Instance{Name: "azp-agent-0"},
-			State:    &api.InstanceState{Status: "Stopped"},
+			State:    &api.InstanceState{Status: "Stopping"},
 		},
 	}, nil)
 
@@ -417,8 +420,9 @@ func TestPool_Reap_SkipsNonRunning(t *testing.T) {
 	err = pool.Reap(context.Background())
 	require.NoError(t, err)
 
-	// Should not attempt to stop or exec anything
+	// Should not attempt to stop, delete, or exec anything
 	m.AssertNotCalled(t, "UpdateInstanceState", mock.Anything, mock.Anything, mock.Anything)
+	m.AssertNotCalled(t, "DeleteInstance", mock.Anything)
 	m.AssertNotCalled(t, "ExecInstance", mock.Anything, mock.Anything, mock.Anything)
 }
 

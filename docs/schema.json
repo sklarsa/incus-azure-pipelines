@@ -128,7 +128,7 @@
       "properties": {
         "maxCores": {
           "type": "integer",
-          "description": "MaxCores specifies the max number of cores that each agent can use. For container pools it sets\nlimits.cpu.allowance as a percentage-based soft limit; for VM pools it sets limits.cpu as a hard\nvCPU count."
+          "description": "MaxCores specifies the max number of CPU cores each agent can use (sets limits.cpu as a hard\nCPU count for both container and VM pools)."
         },
         "maxRamInGb": {
           "type": "integer",

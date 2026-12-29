@@ -144,9 +144,6 @@ func (p *Pool) CreateAgent(ctx context.Context, idx int) error {
 
 		if p.conf.Incus.VM {
 			// VMs have their own kernel; container-only keys are invalid/unneeded.
-			if p.conf.Incus.MaxCores > 0 {
-				req.Config["limits.cpu"] = fmt.Sprintf("%d", p.conf.Incus.MaxCores)
-			}
 			if p.conf.Incus.DiskSizeInGb > 0 {
 				req.Devices["root"] = map[string]string{
 					"type": "disk",
@@ -158,9 +155,6 @@ func (p *Pool) CreateAgent(ctx context.Context, idx int) error {
 		} else {
 			req.Config["raw.lxc"] = "lxc.cgroup2.memory.oom.group = 1"
 			req.Config["security.nesting"] = "true"
-			if p.conf.Incus.MaxCores > 0 {
-				req.Config["limits.cpu.allowance"] = fmt.Sprintf("%d%%", p.conf.Incus.MaxCores*100)
-			}
 			if p.conf.Incus.TmpfsSizeInGb > 0 {
 				req.Devices["tmpfs"] = map[string]string{
 					"type":   "disk",
@@ -169,6 +163,10 @@ func (p *Pool) CreateAgent(ctx context.Context, idx int) error {
 					"size":   fmt.Sprintf("%dGiB", p.conf.Incus.TmpfsSizeInGb),
 				}
 			}
+		}
+
+		if p.conf.Incus.MaxCores > 0 {
+			req.Config["limits.cpu"] = fmt.Sprintf("%d", p.conf.Incus.MaxCores)
 		}
 
 		if p.conf.Incus.MaxRamInGb > 0 {
@@ -365,6 +363,37 @@ func (p *Pool) Reap(ctx context.Context) error {
 		}
 
 		status := instance.State.Status
+		age := now.Sub(instance.CreatedAt)
+
+		if status == "Stopped" {
+			delete(p.offlineSince, idx)
+			if age < p.conf.Incus.StartupGracePeriod {
+				p.logger.Debug("reaper: skipping stopped instance",
+					"reason", "age < grace period",
+					"age", age,
+					"idx", idx,
+				)
+				continue
+			}
+			if _, exists := p.inFlight.LoadOrStore(idx, true); exists {
+				p.logger.Debug("reaper: skipping instance",
+					"reason", "in-flight",
+					"idx", idx,
+				)
+				continue
+			}
+			p.logger.Info("reaper: deleting stopped ephemeral instance", "idx", idx, "age", age)
+			err = p.deleteInstance(ctx, idx)
+			p.inFlight.Delete(idx)
+			if err != nil {
+				p.logger.Error("reaper: failed to delete stopped instance", "idx", idx, "err", err)
+				agentsReapedErrorMetric.WithLabelValues(p.conf.Name).Inc()
+			} else {
+				agentsReapedMetric.WithLabelValues(p.conf.Name).Inc()
+			}
+			continue
+		}
+
 		if status != "Running" {
 			delete(p.offlineSince, idx)
 			p.logger.Debug("reaper: skipping instance",
@@ -374,7 +403,6 @@ func (p *Pool) Reap(ctx context.Context) error {
 			continue
 		}
 
-		age := now.Sub(instance.CreatedAt)
 		if age < p.conf.Incus.StartupGracePeriod {
 			delete(p.offlineSince, idx)
 			p.logger.Debug("reaper: skipping instance",
@@ -385,20 +413,25 @@ func (p *Pool) Reap(ctx context.Context) error {
 			continue
 		}
 
+		reason := ""
+		healthCheckErr := error(nil)
+
 		wrapperRunning, err := p.isAgentProcessRunning(ctx, idx)
 		if err != nil {
-			delete(p.offlineSince, idx)
 			p.logger.Warn("reaper: health check failed", "idx", idx, "err", err)
-			continue
+			healthCheckErr = err
 		}
 
-		workerRunning, err := p.isAgentWorkerRunning(ctx, idx)
-		if err != nil {
-			delete(p.offlineSince, idx)
-			p.logger.Warn("reaper: worker health check failed", "idx", idx, "err", err)
-			continue
+		var workerRunning bool
+		if healthCheckErr == nil {
+			workerRunning, err = p.isAgentWorkerRunning(ctx, idx)
+			if err != nil {
+				p.logger.Warn("reaper: worker health check failed", "idx", idx, "err", err)
+				healthCheckErr = err
+			}
 		}
-		if workerRunning {
+
+		if healthCheckErr == nil && workerRunning {
 			delete(p.offlineSince, idx)
 			p.logger.Debug("reaper: skipping instance",
 				"reason", "Agent.Worker is running",
@@ -409,54 +442,27 @@ func (p *Pool) Reap(ctx context.Context) error {
 		}
 
 		controlProcessRunning := wrapperRunning
-		if !controlProcessRunning {
+		if healthCheckErr == nil && !controlProcessRunning {
 			controlProcessRunning, err = p.isAgentListenerRunning(ctx, idx)
 			if err != nil {
-				delete(p.offlineSince, idx)
 				p.logger.Warn("reaper: listener health check failed", "idx", idx, "err", err)
-				continue
+				healthCheckErr = err
 			}
 		}
 
-		reason := "agent control processes are not running"
-		if controlProcessRunning {
-			agents, err := loadAzureAgents()
-			if err != nil {
-				delete(p.offlineSince, idx)
-				p.logger.Warn("reaper: Azure health check failed; failing closed", "idx", idx, "err", err)
+		switch {
+		case healthCheckErr != nil:
+			if !p.checkAzureOfflineGrace(idx, now, age, loadAzureAgents) {
 				continue
 			}
-
-			azureStatus, found := agents[p.AzureAgentName(idx)]
-			if found && (azureStatus.Online || azureStatus.Assigned) {
-				delete(p.offlineSince, idx)
-				p.logger.Debug("reaper: skipping instance",
-					"reason", "Azure agent is online or assigned",
-					"age", age,
-					"idx", idx,
-				)
-				continue
-			}
-
-			offlineAt, observed := p.offlineSince[idx]
-			if !observed {
-				p.offlineSince[idx] = now
-				p.logger.Info("reaper: observed offline unassigned agent",
-					"idx", idx,
-					"grace", p.conf.OfflineGracePeriod,
-				)
-				continue
-			}
-			offlineFor := now.Sub(offlineAt)
-			if offlineFor < p.conf.OfflineGracePeriod {
-				p.logger.Debug("reaper: skipping instance",
-					"reason", "offline duration < grace period",
-					"offline_for", offlineFor,
-					"idx", idx,
-				)
+			reason = "health check failed while Azure agent remained offline and unassigned"
+		case controlProcessRunning:
+			if !p.checkAzureOfflineGrace(idx, now, age, loadAzureAgents) {
 				continue
 			}
 			reason = "Azure agent remained offline and unassigned without Agent.Worker"
+		default:
+			reason = "agent control processes are not running"
 		}
 
 		if _, exists := p.inFlight.LoadOrStore(idx, true); exists {
@@ -546,15 +552,60 @@ func (p *Pool) ReapAgent(ctx context.Context, idx int) error {
 	return p.reapInstance(ctx, idx)
 }
 
+func (p *Pool) checkAzureOfflineGrace(
+	idx int,
+	now time.Time,
+	age time.Duration,
+	loadAzureAgents func() (map[string]AzureAgentStatus, error),
+) bool {
+	agents, err := loadAzureAgents()
+	if err != nil {
+		delete(p.offlineSince, idx)
+		p.logger.Warn("reaper: Azure health check failed; failing closed", "idx", idx, "err", err)
+		return false
+	}
+
+	azureStatus, found := agents[p.AzureAgentName(idx)]
+	if found && (azureStatus.Online || azureStatus.Assigned) {
+		delete(p.offlineSince, idx)
+		p.logger.Debug("reaper: skipping instance",
+			"reason", "Azure agent is online or assigned",
+			"age", age,
+			"idx", idx,
+		)
+		return false
+	}
+
+	offlineAt, observed := p.offlineSince[idx]
+	if !observed {
+		p.offlineSince[idx] = now
+		p.logger.Info("reaper: observed offline unassigned agent",
+			"idx", idx,
+			"grace", p.conf.OfflineGracePeriod,
+		)
+		return false
+	}
+	offlineFor := now.Sub(offlineAt)
+	if offlineFor < p.conf.OfflineGracePeriod {
+		p.logger.Debug("reaper: skipping instance",
+			"reason", "offline duration < grace period",
+			"offline_for", offlineFor,
+			"idx", idx,
+		)
+		return false
+	}
+	return true
+}
+
 func (p *Pool) reapInstance(ctx context.Context, idx int) error {
 	name := p.AgentName(idx)
 
 	// waitTimeout must exceed stopTimeout so the client-side context doesn't cancel before Incus reports completion.
 	stopTimeout := 30
-	waitTimeout := 45 * time.Second
+	waitTimeout := 2 * time.Minute
 	if p.conf.Incus.VM {
 		stopTimeout = 60
-		waitTimeout = 90 * time.Second
+		waitTimeout = 2 * time.Minute
 	}
 
 	op, err := p.c.UpdateInstanceState(name, api.InstanceStatePut{
@@ -576,6 +627,24 @@ func (p *Pool) reapInstance(ctx context.Context, idx int) error {
 		return err
 	}
 
+	return nil
+}
+
+func (p *Pool) deleteInstance(ctx context.Context, idx int) error {
+	name := p.AgentName(idx)
+	op, err := p.c.DeleteInstance(name)
+	if err != nil {
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			return nil
+		}
+		return err
+	}
+	if err := waitOp(ctx, op, 2*time.Minute); err != nil {
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			return nil
+		}
+		return err
+	}
 	return nil
 }
 

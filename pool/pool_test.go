@@ -165,12 +165,12 @@ func TestPool_Create(t *testing.T) {
 
 	m.On("CreateInstance", mock.MatchedBy(func(req api.InstancesPost) bool {
 		tmpfs, hasTmpfs := req.Devices["tmpfs"]
-		_, hasAllowance := req.Config["limits.cpu.allowance"]
+		_, hasPin := req.Config["limits.cpu"]
 		return req.Name == "azp-agent-0" &&
 			req.Start == true &&
 			req.InstancePut.Ephemeral == true &&
-			req.Config["limits.cpu"] == "4" &&
-			!hasAllowance &&
+			req.Config["limits.cpu.allowance"] == "400ms/100ms" &&
+			!hasPin &&
 			req.Config["limits.memory"] == "8GiB" &&
 			req.Config["raw.lxc"] == "lxc.cgroup2.memory.oom.group = 1" &&
 			hasTmpfs &&

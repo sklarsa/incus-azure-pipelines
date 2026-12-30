@@ -144,6 +144,9 @@ func (p *Pool) CreateAgent(ctx context.Context, idx int) error {
 
 		if p.conf.Incus.VM {
 			// VMs have their own kernel; container-only keys are invalid/unneeded.
+			if p.conf.Incus.MaxCores > 0 {
+				req.Config["limits.cpu"] = fmt.Sprintf("%d", p.conf.Incus.MaxCores)
+			}
 			if p.conf.Incus.DiskSizeInGb > 0 {
 				req.Devices["root"] = map[string]string{
 					"type": "disk",
@@ -155,6 +158,13 @@ func (p *Pool) CreateAgent(ctx context.Context, idx int) error {
 		} else {
 			req.Config["raw.lxc"] = "lxc.cgroup2.memory.oom.group = 1"
 			req.Config["security.nesting"] = "true"
+			if p.conf.Incus.MaxCores > 0 {
+				// Use time-slice syntax (hard cgroup cpu.max quota) rather than
+				// percentage (soft weight) or limits.cpu (cpuset pinning, which hides
+				// CPU 0/1 from affinity tests and triggers jemalloc non-deterministic
+				// CPU count warnings on non-contiguous cpusets).
+				req.Config["limits.cpu.allowance"] = fmt.Sprintf("%dms/100ms", p.conf.Incus.MaxCores*100)
+			}
 			if p.conf.Incus.TmpfsSizeInGb > 0 {
 				req.Devices["tmpfs"] = map[string]string{
 					"type":   "disk",
@@ -163,10 +173,6 @@ func (p *Pool) CreateAgent(ctx context.Context, idx int) error {
 					"size":   fmt.Sprintf("%dGiB", p.conf.Incus.TmpfsSizeInGb),
 				}
 			}
-		}
-
-		if p.conf.Incus.MaxCores > 0 {
-			req.Config["limits.cpu"] = fmt.Sprintf("%d", p.conf.Incus.MaxCores)
 		}
 
 		if p.conf.Incus.MaxRamInGb > 0 {

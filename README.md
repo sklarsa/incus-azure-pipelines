@@ -71,7 +71,7 @@ pools:
       image: my-runner-image
       vm: true            # run agents as Incus VMs (real kernel; nested Docker/kind work)
       diskSizeInGb: 50    # VM root disk size (VM pools only)
-      maxCores: 8         # hard CPU count (limits.cpu) for both container and VM pools
+      maxCores: 8         # VM: vCPU count (limits.cpu); container: hard CPU quota (800ms/100ms)
       maxRamInGb: 4
       tmpfsSizeInGb: 12   # ignored for VM pools
       # startupGracePeriod defaults to 5m for VM pools (1m for containers) when unset
